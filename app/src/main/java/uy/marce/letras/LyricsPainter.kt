@@ -26,7 +26,7 @@ object LyricsPainter {
     private val BOLD: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
 
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-    private val dim = Paint().apply { color = Color.argb(115, 0, 0, 0) }
+    private val dim = Paint().apply { color = Color.argb(95, 0, 0, 0) }
     private val card = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(110, 0, 0, 0) }
     private val placeholder = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(60, 60, 60) }
     private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(64, 255, 255, 255) }
