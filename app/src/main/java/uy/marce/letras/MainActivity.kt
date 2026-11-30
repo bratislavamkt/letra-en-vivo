@@ -1,97 +1,88 @@
 package uy.marce.letras
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Typeface
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.TextView
 import androidx.core.app.NotificationManagerCompat
 
-/** Pantalla del celular: pedir permiso y probar la letra sin estar en el auto. */
+/** Pantalla del celular: el mismo diseño que en el auto, más los botones de ajuste. */
 class MainActivity : Activity() {
     private lateinit var permBtn: Button
-    private lateinit var header: TextView
-    private lateinit var prev: TextView
-    private lateinit var now: TextView
-    private lateinit var next: TextView
-    private val handler = Handler(Looper.getMainLooper())
-
-    private val tick = object : Runnable {
-        override fun run() {
-            refresh()
-            handler.postDelayed(this, 200)
-        }
-    }
+    private lateinit var lyrics: LyricsView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply {
+        val root = FrameLayout(this)
+        lyrics = LyricsView(this)
+        root.addView(lyrics, FrameLayout.LayoutParams(-1, -1))
+
+        val bar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(12, 14, 18))
-            setPadding(48, 96, 48, 48)
+            setPadding(32, 110, 32, 0)
         }
-        permBtn = Button(this).apply {
-            text = "1. Dar permiso para ver qué suena"
-            setOnClickListener {
-                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            }
+        permBtn = pill("Dar permiso para ver qué suena") {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
-        header = text(16f, Color.rgb(29, 185, 84))
-        prev = text(20f, Color.rgb(120, 130, 145))
-        now = text(30f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD }
-        next = text(20f, Color.rgb(120, 130, 145))
-        val reload = Button(this).apply {
-            text = "Recargar letra"
-            setOnClickListener { NowPlaying.reload() }
+        bar.addView(permBtn)
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
         }
-        root.addView(permBtn)
-        root.addView(header)
-        root.addView(prev)
-        root.addView(now)
-        root.addView(next)
-        root.addView(reload)
+        row.addView(pill("Atrasar") { NowPlaying.shiftOffset(-250) })
+        row.addView(pill("Adelantar") { NowPlaying.shiftOffset(250) })
+        row.addView(pill("Recargar") { NowPlaying.reload() })
+        bar.addView(row)
+        root.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
         setContentView(root)
     }
 
-    private fun text(size: Float, color: Int) = TextView(this).apply {
-        textSize = size
-        setTextColor(color)
-        gravity = Gravity.START
-        setPadding(0, 32, 0, 0)
+    private fun pill(text: String, onClick: () -> Unit) = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        textSize = 15f
+        setTextColor(Color.WHITE)
+        background = GradientDrawable().apply {
+            cornerRadius = 100f
+            setColor(Color.argb(110, 0, 0, 0))
+        }
+        setPadding(40, 0, 40, 0)
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(-2, -2).apply { setMargins(10, 10, 10, 10) }
     }
 
     override fun onResume() {
         super.onResume()
         val ok = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
-        permBtn.visibility = if (ok) Button.GONE else Button.VISIBLE
-        if (ok) NowPlaying.start(this)
-        handler.post(tick)
+        permBtn.visibility = if (ok) View.GONE else View.VISIBLE
+        NowPlaying.start(this)
+        lyrics.running = true
+        lyrics.invalidate()
     }
 
     override fun onPause() {
         super.onPause()
-        handler.removeCallbacks(tick)
+        lyrics.running = false
     }
+}
 
-    private fun refresh() {
-        header.text = if (NowPlaying.title.isEmpty()) "" else "${NowPlaying.title} · ${NowPlaying.artist}"
-        val lines = NowPlaying.lines
-        if (lines.isEmpty()) {
-            prev.text = ""
-            now.text = NowPlaying.status
-            next.text = ""
-            return
-        }
-        val i = NowPlaying.currentIndex()
-        prev.text = lines.getOrNull(i - 1)?.text ?: ""
-        now.text = lines.getOrNull(i)?.text ?: "♪"
-        next.text = lines.getOrNull(i + 1)?.text ?: ""
+class LyricsView(ctx: Context) : View(ctx) {
+    var running = false
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        // Dejo lugar arriba para los botones
+        LyricsPainter.draw(canvas, width, height, Rect(0, 260, width, height - 40))
+        if (running) postInvalidateDelayed(100)
     }
 }
