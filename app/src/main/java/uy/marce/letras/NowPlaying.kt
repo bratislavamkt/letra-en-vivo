@@ -2,10 +2,13 @@ package uy.marce.letras
 
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -15,23 +18,32 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-/** Sabe qué está sonando (Spotify primero), en qué segundo va, y tiene la letra sincronizada. */
+/** Sabe qué está sonando (Spotify primero), en qué segundo va, la portada, el álbum y la letra. */
 object NowPlaying {
 
     data class Line(val timeMs: Long, val text: String)
 
     @Volatile var title = ""
     @Volatile var artist = ""
+    @Volatile var album = ""
+    @Volatile var year = ""
+    @Volatile var art: Bitmap? = null
+    @Volatile var blurred: Bitmap? = null
     @Volatile var status = "Poné un tema en Spotify"
     @Volatile var lines: List<Line> = emptyList()
 
-    private var durationMs = 0L
+    /** Corrimiento de la letra en ms. Negativo = la letra va más tarde. */
+    @Volatile var offsetMs = -400L
+    @Volatile var offsetShownAt = 0L
+
+    @Volatile var durationMs = 0L
     private var positionMs = 0L
     private var lastUpdate = 0L
     private var speed = 1f
     private var playing = false
 
     private var started = false
+    private var appCtx: Context? = null
     private var controller: MediaController? = null
     private var requestId = 0
     private val main = Handler(Looper.getMainLooper())
@@ -42,8 +54,12 @@ object NowPlaying {
     }
 
     fun start(ctx: Context) {
-        if (started) return
         val app = ctx.applicationContext
+        if (appCtx == null) {
+            appCtx = app
+            offsetMs = app.getSharedPreferences("letra", 0).getLong("offset", -400L)
+        }
+        if (started) return
         val msm = app.getSystemService(MediaSessionManager::class.java)
         val comp = ComponentName(app, NowPlayingListener::class.java)
         try {
@@ -54,6 +70,12 @@ object NowPlaying {
         } catch (e: SecurityException) {
             status = "Falta el permiso: abrí la app en el celular"
         }
+    }
+
+    fun shiftOffset(delta: Long) {
+        offsetMs += delta
+        offsetShownAt = SystemClock.uptimeMillis()
+        appCtx?.getSharedPreferences("letra", 0)?.edit()?.putLong("offset", offsetMs)?.apply()
     }
 
     private fun pick(list: List<MediaController>) {
@@ -85,21 +107,78 @@ object NowPlaying {
         val t = md.getString(MediaMetadata.METADATA_KEY_TITLE) ?: return
         val a = md.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
         durationMs = md.getLong(MediaMetadata.METADATA_KEY_DURATION)
-        if (t == title && a == artist) return
-        title = t
-        artist = a
-        fetchLyrics()
+        val bmp = md.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: md.getBitmap(MediaMetadata.METADATA_KEY_ART)
+        val newSong = t != title || a != artist
+
+        if (newSong) {
+            title = t
+            artist = a
+            album = md.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+            val y = md.getLong(MediaMetadata.METADATA_KEY_YEAR)
+            year = if (y > 0) y.toString() else ""
+            art = null
+            artSource = null
+            blurred = null
+            fetchLyrics()
+            if (year.isEmpty()) fetchYear()
+        }
+
+        if (bmp != null && bmp !== artSource) {
+            setArt(bmp)
+        } else if (newSong && bmp == null) {
+            val uri = md.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
+                ?: md.getString(MediaMetadata.METADATA_KEY_ART_URI)
+            if (uri != null) fetchArt(uri)
+        }
+    }
+
+    private var artSource: Bitmap? = null
+
+    private fun setArt(bmp: Bitmap) {
+        artSource = bmp
+        // La pantalla del auto dibuja "por software": no acepta imágenes de tipo HARDWARE
+        val safe = if (bmp.config == Bitmap.Config.HARDWARE) bmp.copy(Bitmap.Config.ARGB_8888, false) else bmp
+        art = safe
+        blurred = try { Blur.make(safe) } catch (e: Exception) { null }
+    }
+
+    private fun fetchArt(uri: String) {
+        val forTitle = title
+        val ctx = appCtx
+        Thread {
+            val bmp = try {
+                if (uri.startsWith("http")) {
+                    URL(uri).openStream().use { BitmapFactory.decodeStream(it) }
+                } else {
+                    ctx?.contentResolver?.openInputStream(Uri.parse(uri))?.use { BitmapFactory.decodeStream(it) }
+                }
+            } catch (e: Exception) { null }
+            if (bmp != null) main.post { if (title == forTitle) setArt(bmp) }
+        }.start()
+    }
+
+    private fun fetchYear() {
+        val t = title
+        val a = artist
+        val al = album
+        Thread {
+            val y = try { Itunes.year(t, a, al) } catch (e: Exception) { null }
+            if (y != null) main.post { if (title == t && artist == a) year = y }
+        }.start()
     }
 
     fun reload() = fetchLyrics()
 
-    fun positionNow(): Long =
-        if (playing) positionMs + ((SystemClock.elapsedRealtime() - lastUpdate) * speed).toLong()
+    fun positionNow(): Long {
+        val p = if (playing) positionMs + ((SystemClock.elapsedRealtime() - lastUpdate) * speed).toLong()
         else positionMs
+        return if (durationMs > 0) p.coerceIn(0, durationMs) else p.coerceAtLeast(0)
+    }
 
     /** Índice de la línea que corresponde ahora (-1 si todavía no empezó). */
     fun currentIndex(): Int {
-        val pos = positionNow() + 300 // un pelito adelantado se lee mejor
+        val pos = positionNow() + offsetMs
         val l = lines
         var idx = -1
         for (i in l.indices) if (l[i].timeMs <= pos) idx = i else break
@@ -128,22 +207,85 @@ object NowPlaying {
     }
 }
 
+/** Desenfoca la portada para usarla de fondo. */
+object Blur {
+    fun make(src: Bitmap): Bitmap {
+        val n = 40
+        val small = Bitmap.createScaledBitmap(src, n, n, true)
+        val px = IntArray(n * n)
+        small.getPixels(px, 0, n, 0, 0, n, n)
+        repeat(3) { boxBlur(px, n, 3) }
+        val out = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
+        out.setPixels(px, 0, n, 0, 0, n, n)
+        return out
+    }
+
+    private fun boxBlur(px: IntArray, n: Int, r: Int) {
+        val tmp = IntArray(px.size)
+        for (pass in 0..1) {
+            val from = if (pass == 0) px else tmp
+            val to = if (pass == 0) tmp else px
+            for (y in 0 until n) for (x in 0 until n) {
+                var rs = 0; var gs = 0; var bs = 0; var c = 0
+                for (k in -r..r) {
+                    val xx = if (pass == 0) (x + k).coerceIn(0, n - 1) else x
+                    val yy = if (pass == 0) y else (y + k).coerceIn(0, n - 1)
+                    val p = from[yy * n + xx]
+                    rs += (p shr 16) and 0xff; gs += (p shr 8) and 0xff; bs += p and 0xff; c++
+                }
+                to[y * n + x] = (0xff shl 24) or ((rs / c) shl 16) or ((gs / c) shl 8) or (bs / c)
+            }
+        }
+    }
+}
+
+/** Año del disco desde la búsqueda pública de Apple Music (gratis, sin cuenta). */
+object Itunes {
+    fun year(title: String, artist: String, album: String): String? {
+        val term = URLEncoder.encode("$artist $title", "UTF-8")
+        val txt = Http.get("https://itunes.apple.com/search?term=$term&entity=song&limit=10") ?: return null
+        val arr = JSONObject(txt).optJSONArray("results") ?: return null
+        var best: JSONObject? = null
+        val albumL = album.lowercase().replace(Regex("\\s*[(\\[].*?[)\\]]"), "").trim()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val coll = o.optString("collectionName").lowercase()
+            if (albumL.isNotEmpty() && coll.startsWith(albumL)) { best = o; break }
+            if (best == null && o.optString("artistName").lowercase().contains(artist.lowercase())) best = o
+        }
+        val date = (best ?: return null).optString("releaseDate")
+        return if (date.length >= 4) date.take(4) else null
+    }
+}
+
+object Http {
+    fun get(url: String): String? {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.setRequestProperty("User-Agent", "LetraEnVivo/0.2 (uso personal)")
+        c.connectTimeout = 8000
+        c.readTimeout = 8000
+        return try {
+            if (c.responseCode == 200) c.inputStream.bufferedReader().readText() else null
+        } finally {
+            c.disconnect()
+        }
+    }
+}
+
 /** Letras gratis y sincronizadas de lrclib.net */
 object Lrclib {
-    private const val UA = "LetraEnVivo/0.1 (uso personal)"
-
     fun find(title: String, artist: String, durationMs: Long): List<NowPlaying.Line>? {
         // 1) búsqueda exacta
         val secs = durationMs / 1000
         var url = "https://lrclib.net/api/get?track_name=${enc(title)}&artist_name=${enc(artist)}" +
                 (if (secs > 0) "&duration=$secs" else "")
-        get(url)?.let { JSONObject(it).optString("syncedLyrics").takeIf { s -> s.isNotBlank() && s != "null" } }
+        Http.get(url)?.let { JSONObject(it).optString("syncedLyrics").takeIf { s -> s.isNotBlank() && s != "null" } }
             ?.let { return parse(it) }
 
         // 2) búsqueda flexible con el título limpio ("- Remastered", "(feat. ...)")
         val clean = title.replace(Regex("\\s[-–].*$"), "").replace(Regex("\\s*[(\\[].*?[)\\]]"), "").trim()
         url = "https://lrclib.net/api/search?track_name=${enc(clean)}&artist_name=${enc(artist)}"
-        val arr = get(url)?.let { JSONArray(it) } ?: return null
+        val arr = Http.get(url)?.let { JSONArray(it) } ?: return null
         for (i in 0 until arr.length()) {
             val s = arr.getJSONObject(i).optString("syncedLyrics")
             if (s.isNotBlank() && s != "null") return parse(s)
@@ -167,16 +309,4 @@ object Lrclib {
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
-
-    private fun get(url: String): String? {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.setRequestProperty("User-Agent", UA)
-        c.connectTimeout = 8000
-        c.readTimeout = 8000
-        return try {
-            if (c.responseCode == 200) c.inputStream.bufferedReader().readText() else null
-        } finally {
-            c.disconnect()
-        }
-    }
 }
