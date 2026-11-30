@@ -125,7 +125,7 @@ object NowPlaying {
         }
 
         if (bmp != null && bmp !== artSource) {
-            setArt(bmp)
+            applyArt(bmp)
         } else if (newSong && bmp == null) {
             val uri = md.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
                 ?: md.getString(MediaMetadata.METADATA_KEY_ART_URI)
@@ -135,7 +135,7 @@ object NowPlaying {
 
     private var artSource: Bitmap? = null
 
-    private fun setArt(bmp: Bitmap) {
+    private fun applyArt(bmp: Bitmap) {
         artSource = bmp
         // La pantalla del auto dibuja "por software": no acepta imágenes de tipo HARDWARE
         val safe = if (bmp.config == Bitmap.Config.HARDWARE) bmp.copy(Bitmap.Config.ARGB_8888, false) else bmp
@@ -154,7 +154,7 @@ object NowPlaying {
                     ctx?.contentResolver?.openInputStream(Uri.parse(uri))?.use { BitmapFactory.decodeStream(it) }
                 }
             } catch (e: Exception) { null }
-            if (bmp != null) main.post { if (title == forTitle) setArt(bmp) }
+            if (bmp != null) main.post { if (title == forTitle) applyArt(bmp) }
         }.start()
     }
 
