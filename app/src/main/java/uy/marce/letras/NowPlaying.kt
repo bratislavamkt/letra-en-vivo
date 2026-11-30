@@ -207,14 +207,14 @@ object NowPlaying {
     }
 }
 
-/** Desenfoca la portada para usarla de fondo. */
+/** Desenfoca apenas la portada para usarla de fondo (se tiene que reconocer). */
 object Blur {
     fun make(src: Bitmap): Bitmap {
-        val n = 40
+        val n = 160
         val small = Bitmap.createScaledBitmap(src, n, n, true)
         val px = IntArray(n * n)
         small.getPixels(px, 0, n, 0, 0, n, n)
-        repeat(3) { boxBlur(px, n, 3) }
+        boxBlur(px, n, 3)
         val out = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888)
         out.setPixels(px, 0, n, 0, 0, n, n)
         return out
