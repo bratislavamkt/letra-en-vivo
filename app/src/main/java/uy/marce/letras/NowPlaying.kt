@@ -86,7 +86,75 @@ object NowPlaying {
         appCtx?.getSharedPreferences("letra", 0)?.edit()?.putLong("offset", offsetMs)?.apply()
     }
 
+    // ---------------- Modo radio (micrófono + Shazam) ----------------
+
+    /** Cuando está prendido, se ignora Spotify/YouTube y manda lo que reconoce el micrófono. */
+    @Volatile var radioMode = false
+        private set
+
+    fun setRadioMode(on: Boolean) {
+        main.post {
+            radioMode = on
+            controller?.unregisterCallback(callback)
+            controller = null
+            clearSong(if (on) "Radio: escuchando…" else "Poné un tema en Spotify o YouTube")
+        }
+    }
+
+    fun radioStatus(text: String) {
+        main.post { if (radioMode && title.isEmpty()) status = text }
+    }
+
+    /** Shazam reconoció algo. recordedAt = cuándo empezó la grabación (elapsedRealtime). */
+    fun radioMatch(m: Shazam.Match, recordedAt: Long) {
+        main.post {
+            if (!radioMode) return@post
+            if (m.title == title && m.artist == artist) {
+                // Mismo tema: solo corrijo en qué parte va
+                positionMs = m.offsetMs
+                lastUpdate = recordedAt
+                playing = true
+                return@post
+            }
+            clearSong("")
+            title = m.title
+            artist = m.artist
+            album = m.album
+            year = m.year
+            positionMs = m.offsetMs
+            lastUpdate = recordedAt
+            speed = 1f
+            playing = true
+            fetchLyrics()
+            if (year.isEmpty()) fetchYear()
+            m.coverUrl?.let { fetchArt(it) }
+        }
+    }
+
+    /** Locutor, tanda o fin del tema: no muestro letra. */
+    fun radioClear() {
+        main.post { if (radioMode && title.isNotEmpty()) clearSong("Radio: escuchando…") }
+    }
+
+    fun radioSongOver(): Boolean {
+        if (!radioMode || title.isEmpty()) return false
+        val pos = positionNow()
+        val l = lines
+        return (durationMs > 0 && pos >= durationMs - 500) ||
+            (l.isNotEmpty() && pos > l.last().timeMs + 25000)
+    }
+
+    private fun clearSong(newStatus: String) {
+        requestId++ // descarta búsquedas de letra en curso
+        title = ""; artist = ""; album = ""; year = ""
+        art = null; artSource = null; blurred = null
+        lines = emptyList()
+        durationMs = 0; positionMs = 0; playing = false
+        status = newStatus
+    }
+
     private fun pick(list: List<MediaController>) {
+        if (radioMode) return
         // Prioridad: lo que esté sonando ahora; si nada suena, Spotify; si no, cualquiera
         val chosen = list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
             ?: list.firstOrNull { it.packageName == "com.spotify.music" || it.packageName == "com.spotify.tv.android" }
@@ -205,10 +273,11 @@ object NowPlaying {
             val result = try { Lrclib.find(t, a, d) } catch (e: Exception) { null }
             main.post {
                 if (myId != requestId) return@post
-                if (result.isNullOrEmpty()) {
+                if (result == null || result.lines.isEmpty()) {
                     status = "No encontré letra sincronizada"
                 } else {
-                    lines = result
+                    lines = result.lines
+                    if (durationMs <= 0 && result.durationMs > 0) durationMs = result.durationMs
                     status = ""
                 }
             }
@@ -283,13 +352,14 @@ object Http {
 
 /** Letras gratis y sincronizadas de lrclib.net */
 object Lrclib {
-    fun find(title: String, artist: String, durationMs: Long): List<NowPlaying.Line>? {
+    class Found(val lines: List<NowPlaying.Line>, val durationMs: Long)
+
+    fun find(title: String, artist: String, durationMs: Long): Found? {
         // 1) búsqueda exacta
         val secs = durationMs / 1000
         var url = "https://lrclib.net/api/get?track_name=${enc(title)}&artist_name=${enc(artist)}" +
                 (if (secs > 0) "&duration=$secs" else "")
-        Http.get(url)?.let { JSONObject(it).optString("syncedLyrics").takeIf { s -> s.isNotBlank() && s != "null" } }
-            ?.let { return parse(it) }
+        Http.get(url)?.let { found(JSONObject(it)) }?.let { return it }
 
         // 2) búsqueda flexible con el título limpio ("- Remastered", "(feat. ...)")
         val clean = title.replace(Regex("\\s[-–].*$"), "").replace(Regex("\\s*[(\\[].*?[)\\]]"), "").trim()
@@ -302,13 +372,18 @@ object Lrclib {
         return firstSynced(Http.get(url))
     }
 
-    private fun firstSynced(txt: String?): List<NowPlaying.Line>? {
+    private fun firstSynced(txt: String?): Found? {
         val arr = try { JSONArray(txt ?: return null) } catch (e: Exception) { return null }
         for (i in 0 until arr.length()) {
-            val s = arr.getJSONObject(i).optString("syncedLyrics")
-            if (s.isNotBlank() && s != "null") return parse(s)
+            found(arr.getJSONObject(i))?.let { return it }
         }
         return null
+    }
+
+    private fun found(o: JSONObject): Found? {
+        val s = o.optString("syncedLyrics")
+        if (s.isBlank() || s == "null") return null
+        return Found(parse(s), (o.optDouble("duration", 0.0) * 1000).toLong())
     }
 
     /** Limpia un título de YouTube y devuelve "artista canción" para buscar. */
