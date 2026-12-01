@@ -25,6 +25,15 @@ import androidx.lifecycle.LifecycleOwner
 class LyricsCarAppService : CarAppService() {
     override fun createHostValidator() = HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
     override fun onCreateSession(): Session = object : Session() {
+        init {
+            // Al desconectar el celular del auto, se apaga el micrófono del modo radio
+            lifecycle.addObserver(object : DefaultLifecycleObserver {
+                override fun onDestroy(owner: LifecycleOwner) {
+                    try { carContext.stopService(Intent(carContext, RadioService::class.java)) } catch (e: Exception) { }
+                }
+            })
+        }
+
         override fun onCreateScreen(intent: Intent): Screen {
             NowPlaying.start(carContext)
             return LyricsScreen(carContext)
