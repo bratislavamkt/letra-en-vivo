@@ -29,7 +29,7 @@ object NowPlaying {
     @Volatile var year = ""
     @Volatile var art: Bitmap? = null
     @Volatile var blurred: Bitmap? = null
-    @Volatile var status = "Poné un tema en Spotify"
+    @Volatile var status = "Poné un tema en Spotify o YouTube"
     @Volatile var lines: List<Line> = emptyList()
 
     /** Corrimiento de la letra en ms. Negativo = la letra va más tarde. */
@@ -67,6 +67,13 @@ object NowPlaying {
             msm.addOnActiveSessionsChangedListener({ list -> pick(list ?: emptyList()) }, comp, main)
             started = true
             pick(sessions)
+            // Cada 2 segundos me fijo si cambió la app que está sonando (Spotify ↔ YouTube)
+            main.postDelayed(object : Runnable {
+                override fun run() {
+                    try { pick(msm.getActiveSessions(comp)) } catch (e: Exception) { }
+                    main.postDelayed(this, 2000)
+                }
+            }, 2000)
         } catch (e: SecurityException) {
             status = "Falta el permiso: abrí la app en el celular"
         }
@@ -79,14 +86,15 @@ object NowPlaying {
     }
 
     private fun pick(list: List<MediaController>) {
-        val chosen = list.firstOrNull { it.packageName == "com.spotify.music" }
-            ?: list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+        // Prioridad: lo que esté sonando ahora; si nada suena, Spotify; si no, cualquiera
+        val chosen = list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+            ?: list.firstOrNull { it.packageName == "com.spotify.music" || it.packageName == "com.spotify.tv.android" }
             ?: list.firstOrNull()
         if (chosen?.sessionToken == controller?.sessionToken) return
         controller?.unregisterCallback(callback)
         controller = chosen
         if (chosen == null) {
-            status = "Poné un tema en Spotify"
+            status = "Poné un tema en Spotify o YouTube"
             return
         }
         chosen.registerCallback(callback, main)
@@ -285,12 +293,33 @@ object Lrclib {
         // 2) búsqueda flexible con el título limpio ("- Remastered", "(feat. ...)")
         val clean = title.replace(Regex("\\s[-–].*$"), "").replace(Regex("\\s*[(\\[].*?[)\\]]"), "").trim()
         url = "https://lrclib.net/api/search?track_name=${enc(clean)}&artist_name=${enc(artist)}"
-        val arr = Http.get(url)?.let { JSONArray(it) } ?: return null
+        firstSynced(Http.get(url))?.let { return it }
+
+        // 3) Títulos estilo YouTube: "Artista - Canción (Video Oficial)", canal "ArtistaVEVO" / "Artista - Topic"
+        val yt = youtubeGuess(title, artist)
+        url = "https://lrclib.net/api/search?q=${enc(yt)}"
+        return firstSynced(Http.get(url))
+    }
+
+    private fun firstSynced(txt: String?): List<NowPlaying.Line>? {
+        val arr = try { JSONArray(txt ?: return null) } catch (e: Exception) { return null }
         for (i in 0 until arr.length()) {
             val s = arr.getJSONObject(i).optString("syncedLyrics")
             if (s.isNotBlank() && s != "null") return parse(s)
         }
         return null
+    }
+
+    /** Limpia un título de YouTube y devuelve "artista canción" para buscar. */
+    fun youtubeGuess(title: String, channel: String): String {
+        var t = title
+            .replace(Regex("(?i)\\s*[(\\[][^)\\]]*(official|oficial|video|audio|lyric|letra|visualizer|hd|4k|live|en vivo)[^)\\]]*[)\\]]"), "")
+            .replace(Regex("(?i)\\s+(ft\\.?|feat\\.?)\\s+.*$"), "")
+            .replace("|", " ")
+            .trim()
+        val ch = channel.replace(Regex("(?i)vevo$"), "").replace(Regex("(?i)\\s*-\\s*topic$"), "").trim()
+        if (!t.contains(" - ") && ch.isNotEmpty() && !t.lowercase().contains(ch.lowercase())) t = "$ch $t"
+        return t.replace(" - ", " ")
     }
 
     private fun parse(lrc: String): List<NowPlaying.Line> {
