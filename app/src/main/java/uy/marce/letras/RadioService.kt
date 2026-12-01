@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -48,6 +49,9 @@ class RadioService : Service() {
             .setContentTitle("Letra en Vivo · Modo radio")
             .setContentText("Escuchando para reconocer la canción")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .addAction(Notification.Action.Builder(null, "Apagar micrófono",
+                PendingIntent.getService(this, 0, Intent(this, RadioService::class.java).setAction("STOP"),
+                    PendingIntent.FLAG_IMMUTABLE)).build())
             .build()
         if (Build.VERSION.SDK_INT >= 30) {
             startForeground(2, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
@@ -119,6 +123,17 @@ class RadioService : Service() {
             rec.release()
         }
         return out
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "STOP") stopSelf()
+        return START_NOT_STICKY
+    }
+
+    /** Si cerrás la app (la deslizás en recientes), el micrófono se apaga. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
