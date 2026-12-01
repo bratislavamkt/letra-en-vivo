@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Banner que muestra Google TV en la fila de apps (320x180) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <path
+        android:fillColor="#FF121212"
+        android:pathData="M0,0h320v180h-320z" />
+    <path
+        android:fillColor="#FF1ED760"
+        android:pathData="M0,150h320v30h-320z" />
+    <!-- Nota musical -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M150,40h40v14h-26v56a16,14 0,1 1,-14 -13.8z" />
+</vector>
