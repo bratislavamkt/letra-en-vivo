@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
@@ -18,6 +19,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 
 /**
@@ -28,6 +30,7 @@ class MainActivity : Activity() {
     private lateinit var permBox: LinearLayout
     private lateinit var lyrics: LyricsView
     private lateinit var bar: LinearLayout
+    private lateinit var karaokeBtn: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,6 +63,8 @@ class MainActivity : Activity() {
         bar.addView(pill("Atrasar") { NowPlaying.shiftOffset(-250) })
         bar.addView(pill("Adelantar") { NowPlaying.shiftOffset(250) })
         bar.addView(pill("Recargar") { NowPlaying.reload() })
+        karaokeBtn = pill("Modo karaoke") { toggleKaraoke() }
+        bar.addView(karaokeBtn)
         root.addView(bar)
         placeBar()
         setContentView(root)
@@ -85,6 +90,32 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (e2: Exception) { }
         }
+    }
+
+    /**
+     * Modo karaoke: la letra queda en una franja encima de la otra app.
+     * Sirve para TizenTube, que deja de avisar qué suena si no está al frente.
+     */
+    private fun toggleKaraoke() {
+        if (OverlayService.running) {
+            stopService(Intent(this, OverlayService::class.java))
+            karaokeBtn.text = "Modo karaoke"
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
+            } catch (e: Exception) {
+                Toast.makeText(this,
+                    "Activá el permiso: Configuración → Apps → Acceso especial de apps → Mostrar sobre otras apps → Letra en Vivo",
+                    Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        startForegroundService(Intent(this, OverlayService::class.java))
+        karaokeBtn.text = "Quitar karaoke"
+        Toast.makeText(this, "Listo: volvé a TizenTube y la letra aparece abajo", Toast.LENGTH_LONG).show()
+        moveTaskToBack(true)
     }
 
     /** Botón redondeado; con el control de la TV se pone verde al estar seleccionado. */
@@ -114,6 +145,7 @@ class MainActivity : Activity() {
         val ok = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
         permBox.visibility = if (ok) View.GONE else View.VISIBLE
         NowPlaying.start(this)
+        karaokeBtn.text = if (OverlayService.running) "Quitar karaoke" else "Modo karaoke"
         lyrics.running = true
         lyrics.invalidate()
     }
