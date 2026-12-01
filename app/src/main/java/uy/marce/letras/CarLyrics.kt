@@ -1,6 +1,8 @@
 package uy.marce.letras
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
@@ -41,6 +43,23 @@ class LyricsScreen(ctx: CarContext) : Screen(ctx) {
         })
     }
 
+    /** Prende/apaga el modo radio desde la pantalla del auto. */
+    private fun toggleRadio() {
+        val ctx = carContext
+        if (RadioService.running) {
+            ctx.stopService(Intent(ctx, RadioService::class.java))
+        } else if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            NowPlaying.status = "Primero activá el Modo radio una vez desde el celular (pide el micrófono)"
+        } else {
+            try {
+                ctx.startForegroundService(Intent(ctx, RadioService::class.java))
+            } catch (e: Exception) {
+                NowPlaying.status = "Activá el Modo radio desde el celular"
+            }
+        }
+        invalidate()
+    }
+
     private fun action(title: String, onClick: () -> Unit) =
         Action.Builder().setTitle(title).setOnClickListener { onClick() }.build()
 
@@ -51,6 +70,7 @@ class LyricsScreen(ctx: CarContext) : Screen(ctx) {
                     .addAction(action("Atrasar") { NowPlaying.shiftOffset(-250) })
                     .addAction(action("Adelantar") { NowPlaying.shiftOffset(250) })
                     .addAction(action("Recargar") { NowPlaying.reload() })
+                    .addAction(action(if (RadioService.running) "Sin radio" else "Radio") { toggleRadio() })
                     .build()
             )
             .build()
