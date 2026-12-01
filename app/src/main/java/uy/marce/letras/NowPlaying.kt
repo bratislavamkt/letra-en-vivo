@@ -40,7 +40,8 @@ object NowPlaying {
     private var positionMs = 0L
     private var lastUpdate = 0L
     private var speed = 1f
-    private var playing = false
+    @Volatile var playing = false
+        private set
 
     private var started = false
     private var appCtx: Context? = null
