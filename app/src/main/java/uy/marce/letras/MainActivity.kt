@@ -1,8 +1,10 @@
 package uy.marce.letras
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
@@ -31,6 +33,7 @@ class MainActivity : Activity() {
     private lateinit var lyrics: LyricsView
     private lateinit var bar: LinearLayout
     private lateinit var karaokeBtn: Button
+    private lateinit var radioBtn: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,12 +62,19 @@ class MainActivity : Activity() {
         permBox.addView(pill("Abrir el permiso") { openPermission() })
         root.addView(permBox, FrameLayout.LayoutParams(-1, -1))
 
-        bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        bar.addView(pill("Atrasar") { NowPlaying.shiftOffset(-250) })
-        bar.addView(pill("Adelantar") { NowPlaying.shiftOffset(250) })
-        bar.addView(pill("Recargar") { NowPlaying.reload() })
+        // Dos filas de botones para que entren también en el celular parado
+        bar = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.END }
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        row1.addView(pill("Atrasar") { NowPlaying.shiftOffset(-250) })
+        row1.addView(pill("Adelantar") { NowPlaying.shiftOffset(250) })
+        row1.addView(pill("Recargar") { NowPlaying.reload() })
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        radioBtn = pill("Modo radio") { toggleRadio() }
         karaokeBtn = pill("Modo karaoke") { toggleKaraoke() }
-        bar.addView(karaokeBtn)
+        row2.addView(radioBtn)
+        row2.addView(karaokeBtn)
+        bar.addView(row1)
+        bar.addView(row2)
         root.addView(bar)
         placeBar()
         setContentView(root)
@@ -90,6 +100,27 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (e2: Exception) { }
         }
+    }
+
+    /** Modo radio: reconoce por el micrófono lo que suena (radio del auto) y pone la letra. */
+    private fun toggleRadio() {
+        if (RadioService.running) {
+            stopService(Intent(this, RadioService::class.java))
+            radioBtn.text = "Modo radio"
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+            return
+        }
+        startForegroundService(Intent(this, RadioService::class.java))
+        radioBtn.text = "Salir de radio"
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 7 && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) toggleRadio()
+        else if (requestCode == 7) Toast.makeText(this, "Sin el micrófono no puedo reconocer la radio", Toast.LENGTH_LONG).show()
     }
 
     /**
@@ -146,6 +177,7 @@ class MainActivity : Activity() {
         permBox.visibility = if (ok) View.GONE else View.VISIBLE
         NowPlaying.start(this)
         karaokeBtn.text = if (OverlayService.running) "Quitar karaoke" else "Modo karaoke"
+        radioBtn.text = if (RadioService.running) "Salir de radio" else "Modo radio"
         lyrics.running = true
         lyrics.invalidate()
     }
@@ -163,7 +195,7 @@ class LyricsView(ctx: Context) : View(ctx) {
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         // En vertical dejo lugar arriba para los botones; en horizontal (TV) uso toda la pantalla
-        val area = if (landscape) Rect(0, 40, width, height) else Rect(0, 260, width, height - 40)
+        val area = if (landscape) Rect(0, 40, width, height) else Rect(0, 380, width, height - 40)
         LyricsPainter.draw(canvas, width, height, area)
         if (running) postInvalidateDelayed(100)
     }
